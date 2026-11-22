@@ -394,3 +394,46 @@ async def test_directory_read_rejects_a_handler_result_with_a_grandchild() -> No
                 ReadDirectoryRequest(params=ReadDirectoryParams(uri="skill://git-workflow")), ReadDirectoryResult
             )
     assert exc_info.value.code == INTERNAL_ERROR
+
+
+async def test_directory_read_rejects_a_handler_result_that_fails_model_validation() -> None:
+    """SDK-defined: a `read_directory` handler that builds a non-conformant result raises
+    inside the handler, which is a server fault surfaced as an Internal error rather than
+    the caller's Invalid params."""
+
+    async def bad_directory(ctx: ServerRequestContext[Any, Any], params: ReadDirectoryParams) -> ReadDirectoryResult:
+        return ReadDirectoryResult.model_validate({"resources": [], "cacheScope": "everyone"})
+
+    server = MCPServer(
+        "catalog", extensions=[Skills(list_skills=_list_skills, get_skill=_get_skill, read_directory=bad_directory)]
+    )
+    async with Client(server) as client:
+        with pytest.raises(MCPError) as exc_info:
+            await client.session.send_request(
+                ReadDirectoryRequest(params=ReadDirectoryParams(uri="skill://git-workflow")), ReadDirectoryResult
+            )
+    assert exc_info.value.code == INTERNAL_ERROR
+
+
+async def test_directory_read_rejects_a_result_mutated_after_the_handler_built_it() -> None:
+    """SDK-defined: as on `skills/list` and `skills/get`, a handler that mutates a field in place
+    after building the result must not ship a non-conformant payload; re-validation makes it an
+    Internal error instead."""
+
+    async def mutating_directory(
+        ctx: ServerRequestContext[Any, Any], params: ReadDirectoryParams
+    ) -> ReadDirectoryResult:
+        result = ReadDirectoryResult(resources=[])
+        setattr(result, "cache_scope", "invalid-scope")
+        return result
+
+    server = MCPServer(
+        "catalog",
+        extensions=[Skills(list_skills=_list_skills, get_skill=_get_skill, read_directory=mutating_directory)],
+    )
+    async with Client(server) as client:
+        with pytest.raises(MCPError) as exc_info:
+            await client.session.send_request(
+                ReadDirectoryRequest(params=ReadDirectoryParams(uri="skill://git-workflow")), _RawResult
+            )
+    assert exc_info.value.code == INTERNAL_ERROR

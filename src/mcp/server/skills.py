@@ -134,7 +134,13 @@ class Skills(Extension):
     ) -> HandlerResult:
         assert self._read_directory is not None
         _require_directory_uri(params.uri)
-        result = await self._read_directory(ctx, params)
+        # As in `_handle_list`: a handler that raises `ValidationError` (or mutates the result
+        # into a non-conformant one) is a server fault, not the caller's bad params.
+        try:
+            result = await self._read_directory(ctx, params)
+            ReadDirectoryResult.model_validate(result.model_dump())
+        except ValidationError:
+            raise MCPError(code=INTERNAL_ERROR, message="Handler returned an invalid result") from None
         try:
             validate_directory_result(params.uri, result)
         except ValueError:

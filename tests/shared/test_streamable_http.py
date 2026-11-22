@@ -903,6 +903,49 @@ async def test_get_sse_stream(basic_app: Starlette) -> None:
 
 
 @pytest.mark.anyio
+async def test_concurrent_get_streams_reject_the_second(basic_app: Starlette) -> None:
+    """Two GETs racing for the standalone stream: one gets 200 and the other 409."""
+    async with make_client(basic_app) as client:
+        init_response = await client.post(
+            "/mcp",
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json=INIT_REQUEST,
+        )
+        assert init_response.status_code == 200
+
+        session_id = init_response.headers.get(MCP_SESSION_ID_HEADER)
+        assert session_id is not None
+        negotiated_version = extract_protocol_version_from_sse(init_response)
+
+        get_headers = {
+            "Accept": "text/event-stream",
+            MCP_SESSION_ID_HEADER: session_id,
+            MCP_PROTOCOL_VERSION_HEADER: negotiated_version,
+        }
+        statuses: dict[str, int] = {}
+        both_answered = anyio.Event()
+
+        async def open_stream(key: str) -> None:
+            async with client.stream("GET", "/mcp", headers=get_headers) as response:
+                statuses[key] = response.status_code
+                if len(statuses) == 2:
+                    both_answered.set()
+                # Hold the stream open so neither request can win by finishing first.
+                await both_answered.wait()
+
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(open_stream, "first")
+            tg.start_soon(open_stream, "second")
+            with anyio.fail_after(10):
+                await both_answered.wait()
+
+        assert sorted(statuses.values()) == [200, 409]
+
+
+@pytest.mark.anyio
 async def test_get_validation(basic_app: Starlette) -> None:
     """A GET without an Accept header covering text/event-stream is rejected with 406."""
     async with make_client(basic_app) as client:
@@ -2345,7 +2388,13 @@ async def test_standalone_stream_teardown_between_dequeues_is_not_an_error(
                 tg.start_soon(transport.handle_request, scope, asgi_receive, asgi_send)
                 await stream_registered.wait()
                 standalone_send = transport._request_streams[GET_STREAM_KEY][0]  # pyright: ignore[reportPrivateUsage]
-                # Zero-buffer rendezvous: once send() returns, the writer has dequeued the event
+                standalone_reader = transport._request_streams[GET_STREAM_KEY][1]  # pyright: ignore[reportPrivateUsage]
+                # The stream is buffered, so first wait for the writer to be parked at dequeue:
+                # sending then blocks until it is taken, leaving it mid-forward.
+                with anyio.fail_after(1):
+                    while standalone_reader.statistics().tasks_waiting_receive == 0:
+                        await anyio.sleep(0.01)
+                # Once send() returns the writer has dequeued the event
                 # and is blocked forwarding it past the closed gate — the between-dequeues window.
                 await standalone_send.send(EventMessage(notification))
                 await transport._clean_up_memory_streams(GET_STREAM_KEY)  # pyright: ignore[reportPrivateUsage]

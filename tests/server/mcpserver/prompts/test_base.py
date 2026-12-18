@@ -1,4 +1,6 @@
 import threading
+from collections import UserList, deque
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +106,24 @@ class TestRenderPrompt:
 
         prompt = Prompt.from_function(fn)
         assert await prompt.render(None, Context()) == [UserMessage(t) for t in expected]
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(
+        "result",
+        [
+            deque([UserMessage("hi"), AssistantMessage("hello")]),
+            UserList([UserMessage("hi"), AssistantMessage("hello")]),
+            deque[Message](),
+        ],
+    )
+    async def test_fn_returns_non_list_sequence(self, result: Sequence[Message]) -> None:
+        """Sequences other than list/tuple render item by item, including empty ones."""
+
+        def fn() -> Sequence[Message]:
+            return result
+
+        prompt = Prompt.from_function(fn)
+        assert await prompt.render(None, Context()) == list(result)
 
     @pytest.mark.anyio
     async def test_fn_returns_resource_content(self):

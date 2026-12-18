@@ -940,6 +940,60 @@ async def test_send_request_validates_the_server_result_against_the_surface_sche
 
 
 @pytest.mark.anyio
+async def test_list_tools_drops_only_the_tools_with_a_spec_invalid_input_schema(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A tool whose inputSchema fails the negotiated version's Tool schema is dropped, with a
+    warning naming it and the reason; the valid tools in the same listing are still returned."""
+    tools = [
+        {"name": "lookup", "inputSchema": {"type": "string"}},
+        {"name": "search", "inputSchema": {"type": "object", "properties": ["query"]}},
+        {"name": "healthy", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}}},
+    ]
+    async with raw_client_session() as (session, to_client, from_client):
+        async with anyio.create_task_group() as tg:
+
+            async def call() -> None:
+                with caplog.at_level("WARNING", logger="client"):
+                    result = await session.list_tools()
+                assert [tool.name for tool in result.tools] == ["healthy"]
+
+            tg.start_soon(call)
+            request = await from_client.receive()
+            assert isinstance(request.message, JSONRPCRequest)
+            await to_client.send(
+                SessionMessage(JSONRPCResponse(jsonrpc="2.0", id=request.message.id, result={"tools": tools}))
+            )
+    assert "dropping tool 'lookup': invalid tool definition (inputSchema.type: Input should be 'object')" in caplog.text
+    assert (
+        "dropping tool 'search': invalid tool definition (inputSchema.properties: Input should be a valid dictionary)"
+        in caplog.text
+    )
+
+
+@pytest.mark.anyio
+async def test_list_tools_drops_a_tool_entry_that_is_not_a_json_object() -> None:
+    """A tools/list entry that is not an object cannot carry a name; it is dropped like any other invalid tool."""
+    tools = [
+        {"name": "healthy", "inputSchema": {"type": "object"}},
+        "not-a-tool",
+    ]
+    async with raw_client_session() as (session, to_client, from_client):
+        async with anyio.create_task_group() as tg:
+
+            async def call() -> None:
+                result = await session.list_tools()
+                assert [tool.name for tool in result.tools] == ["healthy"]
+
+            tg.start_soon(call)
+            request = await from_client.receive()
+            assert isinstance(request.message, JSONRPCRequest)
+            await to_client.send(
+                SessionMessage(JSONRPCResponse(jsonrpc="2.0", id=request.message.id, result={"tools": tools}))
+            )
+
+
+@pytest.mark.anyio
 async def test_send_request_skips_the_surface_gate_when_method_absent_at_version():
     """Surface row absent for the negotiated version: gate is bypassed and only
     `result_type` validates."""

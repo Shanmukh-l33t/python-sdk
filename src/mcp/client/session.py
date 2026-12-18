@@ -127,6 +127,31 @@ def _same_schema(a: dict[str, Any] | None, b: dict[str, Any] | None) -> bool:
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
+def _drop_invalid_tools(raw: dict[str, Any], surface: type[BaseModel]) -> None:
+    """Drop tools/list entries that fail the negotiated version's Tool schema, with a warning each.
+
+    One malformed tool would otherwise fail `ListToolsResult` validation and lose every
+    valid tool from the same server, the same per-tool blast radius `_absorb_tool_listing` uses.
+    """
+    tools = raw.get("tools")
+    if not isinstance(tools, list):
+        return
+    adapter: TypeAdapter[Any] = TypeAdapter(get_args(surface.model_fields["tools"].annotation)[0])
+    kept: list[Any] = []
+    for tool in cast(list[Any], tools):
+        try:
+            adapter.validate_python(tool, by_name=False)
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            name = cast(dict[str, Any], tool).get("name") if isinstance(tool, dict) else None
+            loc = ".".join(str(part) for part in error["loc"])
+            reason = f"{loc}: {error['msg']}" if loc else error["msg"]
+            logger.warning("dropping tool %r: invalid tool definition (%s)", name, reason)
+            continue
+        kept.append(tool)
+    raw["tools"] = kept
+
+
 def _preconnect_stamp(data: dict[str, Any], opts: CallOptions) -> None:
     # initialize/discover forbid cancellation; other pre-handshake requests (lowlevel
     # ClientSession callers may skip the handshake entirely) keep the courtesy cancel.
@@ -654,6 +679,8 @@ class ClientSession:
         # Literal fallback covers pre-handshake and stateless; matches runner.py.
         version = self._negotiated_version or "2025-11-25"
         try:
+            if method == "tools/list":
+                _drop_invalid_tools(raw, cast(type[BaseModel], _methods.SERVER_RESULTS[(method, version)]))
             _methods.validate_server_result(method, version, raw)
         except KeyError:
             pass

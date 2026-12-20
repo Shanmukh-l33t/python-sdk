@@ -64,6 +64,31 @@ class TestAddTools:
             manager = ToolManager(True, tools=[original_tool, original_tool])
             assert "Tool already exists: sum" in caplog.text
 
+    def test_init_keeps_first_duplicate_tool(self, caplog: pytest.LogCaptureFixture):
+        """Duplicate names passed to __init__ keep the first tool, as add_tool does."""
+
+        def first() -> str:  # pragma: no cover
+            """First implementation."""
+            return "first"
+
+        def second() -> str:  # pragma: no cover
+            """Second implementation."""
+            return "second"
+
+        first_tool = Tool.from_function(first, name="dup")
+        second_tool = Tool.from_function(second, name="dup")
+
+        with caplog.at_level(logging.WARNING):
+            manager = ToolManager(tools=[first_tool, second_tool])
+            assert "Tool already exists: dup" in caplog.text
+        assert manager.get_tool("dup") == first_tool
+
+        caplog.clear()
+        with caplog.at_level(logging.WARNING):
+            manager = ToolManager(False, tools=[first_tool, second_tool])
+            assert "Tool already exists: dup" not in caplog.text
+        assert manager.get_tool("dup") == first_tool
+
     @pytest.mark.anyio
     async def test_async_function(self):
         """Test registering and running an async function."""
